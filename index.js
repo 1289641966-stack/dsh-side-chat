@@ -16,10 +16,12 @@ import {
   isSideChatChild,
   sharedContextText,
 } from './lib/shared-context.js'
+import { trackNativeUninstall, removeOwnedPath } from './lib/uninstall.js'
 
 export const inject = ['systemPrompt', 'sessions', 'sessionQuery', 'webServer']
 
 export function apply(ctx) {
+  const cleanupOnUninstall = trackNativeUninstall(ctx, '@local/dsh-side-chat')
   const caches = new Map()
   let disposed = false
   const dshHome = process.env.DSH_HOME && process.env.DSH_HOME.trim() !== ''
@@ -260,4 +262,11 @@ export function apply(ctx) {
   // Cold-start hydration: listener registration above is synchronous, so a
   // restarted plugin catches up existing live Session logs before use.
   for (const session of ctx.sessions.list()) void hydrate(session)
+
+  ctx.effect(() => async () => {
+    if (!cleanupOnUninstall()) return
+    // Only the per-side-chat injection preferences belong to this plugin.
+    // Side-chat transcripts are regular DSH Sessions and remain user history.
+    await removeOwnedPath(path.join(dshHome, 'side-chat'))
+  }, 'side-chat: remove injection preferences on native uninstall')
 }
