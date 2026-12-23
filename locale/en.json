@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Side chat",
+    "description": "Adds a “Side chat from this conversation” card to the right sidebar's guide. Clicking it creates a side chat that can share the main conversation's context without showing that conversation's history in the side-chat transcript. An “Inject main-chat context” switch at the top of each side chat is on by default and can be turned off or back on for that side chat: when on, a running main conversation does not prevent use and new main-chat context is synchronized before the side chat's next model request; when off, later side-chat requests receive no main-chat context and use only the side chat's own content. Side-chat messages never write to or change the main conversation's context. The full composer stays available, including follow-up prompts, file attachments, and model selection. The main conversation needs shareable context. Side chats are saved locally with numbered titles; closing a tab does not delete one, but there is no separate side-chat history list yet."
+  }
+}
