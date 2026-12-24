@@ -274,6 +274,16 @@ test('per-side-chat context injection can be turned off and persists across Host
   assert.equal(result.status, 200)
   assert.equal(result.body.enabled, true)
 
+  const blocked = path.join(testHome, 'side-chat', 'context-injection.json')
+  fs.mkdirSync(blocked, { recursive: true })
+  try {
+    const failed = await callWebRoute(handler, {
+      method: 'POST', url: '/api/side-chat/context', body: { sessionId: 'side', enabled: false },
+    })
+    assert.equal(failed.status, 500)
+    assert.match(definition.text({ session: first.sideSession }), /live main update/)
+  } finally { fs.rmdirSync(blocked) }
+
   result = await callWebRoute(handler, {
     method: 'POST', url: '/api/side-chat/context', body: { sessionId: 'side', enabled: false },
   })
@@ -310,4 +320,24 @@ test('per-side-chat context injection can be turned off and persists across Host
   assert.equal(result.status, 400)
   result = await callWebRoute(handler, { method: 'GET', url: '/api/side-chat/nope' })
   assert.equal(result.status, 404)
+})
+
+test('bounded delta retains newest messages and marks omissions', () => {
+  const child = { header: { origin: 'side', parentSession: 'a' }, inheritedEventCount: 0 }
+  const parent = { surface: { nodes: [0, 1] }, deriveEventMessage: e => e }
+  const events = new Map(['x'.repeat(10000), 'latest'].map((text, i) => [i, { role: 'user', content: [{ type: 'text', text }] }]))
+  const delta = sharedContextText(child, parent, { events }, 1024)
+  assert.ok(delta.length <= 1024)
+  assert.match(delta, /omitted/)
+  assert.match(delta, /latest$/)
+  assert.ok(sharedContextText(child, parent, { events }, 0).length > 10000)
+})
+
+test('modes, selected events and reasoning isolation',()=>{
+ const cache=cached(newEvents),session={surface:{nodes:[4,5,6]}}
+ const read=(mode,selected)=>sharedContextText(child,session,cache,48000,{mode,selected})
+ assert.equal(read('off'),'')
+ assert.doesNotMatch(read('light'),/new file content/)
+ assert.doesNotMatch(read('smart',[5]),/new main request|HIDDEN/)
+ assert.match(read('full',[6]),/new file content/)
 })

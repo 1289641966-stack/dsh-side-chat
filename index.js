@@ -1,3 +1,5 @@
+import {estimate} from './lib/resources.js'
+import { registerEnvironment } from './lib/environment.js'
 /**
  * Host half of the side-chat bundle.
  *
@@ -14,13 +16,15 @@ import {
   SHARED_CONTEXT_NAME,
   SHARED_CONTEXT_ORDER,
   isSideChatChild,
-  sharedContextText,
+  sharedContextText, fallbackMessageFromEvent, messageText,
 } from './lib/shared-context.js'
 import { trackNativeUninstall, removeOwnedPath } from './lib/uninstall.js'
 
 export const inject = ['systemPrompt', 'sessions', 'sessionQuery', 'webServer']
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
+  const maxContextChars = Number.isSafeInteger(config?.maxContextChars) && config.maxContextChars >= 0
+    ? config.maxContextChars : 48000
   const cleanupOnUninstall = trackNativeUninstall(ctx, '@local/dsh-side-chat')
   const caches = new Map()
   let disposed = false
@@ -28,17 +32,25 @@ export function apply(ctx) {
     ? path.resolve(process.env.DSH_HOME.trim())
     : path.join(os.homedir(), '.dsh')
   const prefsPath = path.join(dshHome, 'side-chat', 'context-injection.json')
+  let unreadable=false
   let injectionPrefs = {}
   try {
     const parsed = JSON.parse(fs.readFileSync(prefsPath, 'utf8'))
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) injectionPrefs = parsed
-  } catch { /* no preference file yet: every side chat defaults to injected context */ }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))throw Error()
+    injectionPrefs=parsed
+  } catch(e){unreadable=e.code!=='ENOENT';if(unreadable)warn('上下文配置读取失败，已暂停注入，请恢复备份')}
 
   function cacheFor(sessionId) {
     let cache = caches.get(sessionId)
     if (cache === undefined) {
       cache = { events: new Map(), surfaceNodes: undefined, hydrated: false, loading: undefined }
+      if(caches.size>=48){
+        for(const [id,row] of caches)if(!row.loading){caches.delete(id);break}
+      }
       caches.set(sessionId, cache)
+    }else{
+      caches.delete(sessionId)
+      caches.set(sessionId,cache)
     }
     return cache
   }
@@ -48,17 +60,19 @@ export function apply(ctx) {
   }
 
   function injectionEnabled(sessionId) {
-    return injectionPrefs[sessionId] !== false
+    return !unreadable&&injectionPrefs[sessionId] !== false&&injectionPrefs[sessionId]?.mode!=='off'
   }
 
-  function persistInjectionPrefs() {
+  function persistInjectionPrefs(next) {
+    if(unreadable)throw Error('请先恢复上下文设置文件')
+    fs.mkdirSync(path.dirname(prefsPath), { recursive: true })
+    const temporary = prefsPath + '.' + process.pid + '.tmp'
     try {
-      fs.mkdirSync(path.dirname(prefsPath), { recursive: true })
-      const temporary = prefsPath + '.tmp'
-      fs.writeFileSync(temporary, JSON.stringify(injectionPrefs), 'utf8')
+      fs.writeFileSync(temporary, JSON.stringify(next), {mode:0o600,flush:true})
       fs.renameSync(temporary, prefsPath)
-    } catch (error) {
-      warn(`could not save context-injection preference: ${error instanceof Error ? error.message : String(error)}`)
+      injectionPrefs = next
+    } finally {
+      try { fs.unlinkSync(temporary) } catch { /* already moved */ }
     }
   }
 
@@ -98,6 +112,25 @@ export function apply(ctx) {
       }
       if (request.method === 'GET') {
         const sessionId = url.searchParams.get('sessionId') || ''
+        if(url.searchParams.has('details')){
+          const side=ctx.sessions.get(sessionId)
+          if(!isSideChatChild(side))return sendJson(response,404,{ok:false})
+          const parentId=side.header.parentSession,parent=ctx.sessions.get(parentId)
+          if(parent)await hydrate(parent)
+          else await hydrateCold(parentId)
+          await hydrate(side)
+          const cache=cacheFor(parentId),prefs=injectionPrefs[sessionId]
+          const mode=injectionEnabled(sessionId)?prefs?.mode||'full':'off'
+          const selected=prefs?.selected||[]
+          const messages=(session,c,start,reply)=>(session?.surface?.nodes||c.surfaceNodes||[]).filter(n=>n>=start).slice(-100).flatMap(seq=>{
+            const m=fallbackMessageFromEvent(c.events.get(seq))
+            if(!m||!(reply?m.role==='assistant':['assistant','user'].includes(m.role)))return []
+            const text=messageText({...m,content:Array.isArray(m.content)?m.content.filter(b=>b.type==='text'):m.content})
+            return text?[{seq,text:text.slice(0,reply?32000:160)}]:[]
+          })
+          const context=sharedContextText(side,parent,cache,maxContextChars,{mode,selected})
+          return sendJson(response,200,{ok:true,enabled:mode!=='off',mode,parentId,selected,tokens:estimate(context),items:messages(parent,cache,side.inheritedEventCount,false),replies:messages(side,cacheFor(sessionId),side.inheritedEventCount,true).slice(-5)})
+        }
         sendJson(response, 200, { ok: true, enabled: injectionEnabled(sessionId) })
         return
       }
@@ -121,8 +154,14 @@ export function apply(ctx) {
         sendJson(response, 404, { ok: false, error: { code: 'NOT_SIDE_CHAT', message: 'the session is not a live side chat' } })
         return
       }
-      injectionPrefs[sessionId] = body.enabled
-      persistInjectionPrefs()
+      try {
+        const mode=body.enabled?(['light','smart','full'].includes(body.mode)?body.mode:'full'):'off'
+        const selected=Array.isArray(body.selected)?body.selected.filter(Number.isSafeInteger).slice(-100):[]
+        persistInjectionPrefs({ ...injectionPrefs, [sessionId]: body.mode?{mode,selected}:body.enabled })
+      } catch {
+        sendJson(response, 500, { ok: false, error: { code: 'PREFERENCE_WRITE_FAILED', message: 'Unable to save context preference' } })
+        return
+      }
       sendJson(response, 200, { ok: true, enabled: body.enabled })
     } catch (error) {
       sendJson(response, 500, { ok: false, error: { code: 'INTERNAL_ERROR', message: error instanceof Error ? error.message : String(error) } })
@@ -244,7 +283,7 @@ export function apply(ctx) {
         return ''
       }
       try {
-        return sharedContextText(child, parent, cache)
+        return sharedContextText(child, parent, cache, maxContextChars,injectionPrefs[child.id]||{})
       } catch (error) {
         warn(`shared context assembly failed: ${error instanceof Error ? error.message : String(error)}`)
         return ''
@@ -252,6 +291,7 @@ export function apply(ctx) {
     },
   }), 'side-chat: live shared context')
 
+  registerEnvironment(ctx,undefined,()=>({context:prefsPath}))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/api/side-chat',

@@ -119,8 +119,8 @@ test('module factory registers its resource, guide entry, tab type, and embedded
   const entry = definition.guide[0]
   assert.equal(entry.id, 'side-chat')
   assert.equal(entry.order, 15)
-  assert.equal(entry.title(), '基于当前对话的侧边聊天')
-  assert.equal(entry.description(), '共享当前对话的上下文，不显示主对话记录')
+  assert.equal(entry.title(), '侧边聊天')
+  assert.equal(entry.description(), '沿用当前对话的上下文，在侧栏单独讨论。')
   const glyph = entry.icon({ size: 26, className: 'glyph-test' })
   assert.equal(glyph.type, 'svg')
   assert.equal(glyph.props.className, 'glyph-test')

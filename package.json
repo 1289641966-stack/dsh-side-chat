@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-side-chat",
-  "version": "1.1.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Side chat for DeepSeek Harness: forks the current conversation into a full chat in the right sidebar, with context, attachments, and model selection.",
   "type": "module",
@@ -22,7 +22,9 @@
     "README.md"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "quality": "node scripts/quality.mjs",
+    "benchmark": "node scripts/benchmark.mjs"
   },
   "engines": {
     "dsh": "^0.3.0-rc.4"
